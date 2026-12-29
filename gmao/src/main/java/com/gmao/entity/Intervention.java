@@ -84,6 +84,13 @@ public class Intervention {
     @Column(name = "signature_base64", columnDefinition = "LONGTEXT")
     private String signatureBase64;
 
+    /**
+     * État de la checklist au moment de la clôture, en JSON :
+     * {@code [{"libelle": "Mise en sécurité", "fait": true}, ...]}.
+     */
+    @Column(name = "checklist_json", columnDefinition = "TEXT")
+    private String checklistJson;
+
     // ── Horodatage automatique ────────────────────────────────────────────────
 
     @CreatedDate

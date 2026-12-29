@@ -1,6 +1,7 @@
 package com.gmao.controller;
 
 import com.gmao.dto.*;
+import com.gmao.exception.NonAuthentifieException;
 import com.gmao.service.AuthService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -16,7 +17,7 @@ import java.util.Map;
  *
  * <pre>
  * POST /api/auth/login                        → Connexion, renvoie un JWT
- * GET  /api/auth/me                            → Utilisateur courant (nécessite un token valide)
+ * GET  /api/auth/me                            → Utilisateur courant (nécessite un token valide, sinon 401 JSON)
  * POST /api/auth/mot-de-passe-oublie           → Envoie un lien de réinitialisation par email
  * POST /api/auth/reinitialiser-mot-de-passe    → Applique le nouveau mot de passe via le token reçu par email
  * </pre>
@@ -33,8 +34,16 @@ public class AuthController {
         return ResponseEntity.ok(authService.login(request));
     }
 
+    /**
+     * Utilisateur correspondant au token envoyé.
+     * Token absent, expiré ou invalide → 401 {@code {"message": "Session expirée..."}}
+     * (avant : NullPointerException → 500 générique).
+     */
     @GetMapping("/me")
     public ResponseEntity<UtilisateurResponse> utilisateurCourant(@AuthenticationPrincipal UserDetails principal) {
+        if (principal == null) {
+            throw new NonAuthentifieException();
+        }
         return ResponseEntity.ok(authService.utilisateurCourant(principal.getUsername()));
     }
 

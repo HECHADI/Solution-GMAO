@@ -1,6 +1,8 @@
 package com.gmao.dto;
 
+import com.gmao.entity.Client;
 import com.gmao.entity.Intervention;
+import com.gmao.entity.Site;
 import com.gmao.entity.StatutIntervention;
 import com.gmao.entity.TypeIntervention;
 import lombok.Builder;
@@ -34,7 +36,14 @@ public class InterventionResponse {
     private String  equipementNom;
     private String  equipementNumeroSerie;
     private String  siteNom;
+    /** Adresse postale du site (affichée sur le mobile et utilisée pour l'itinéraire). */
+    private String  siteAdresse;
+    /** Coordonnées GPS du site au format "latitude,longitude". */
     private String  siteGps;
+
+    // ── Résumé client (propriétaire du site) ──────────────────────────────────
+    private String  clientNom;
+    private String  clientTelephone;
 
     // ── Résumé technicien ─────────────────────────────────────────────────────
     private Integer technicienId;
@@ -45,7 +54,8 @@ public class InterventionResponse {
 
     /**
      * Convertit une entité {@link Intervention} en {@link InterventionResponse}.
-     * Les relations LAZY doivent avoir été chargées avant l'appel (JOIN FETCH).
+     * Les relations LAZY doivent avoir été chargées avant l'appel (JOIN FETCH),
+     * ou l'appel doit se faire dans une transaction / session ouverte.
      */
     public static InterventionResponse fromEntity(Intervention intervention) {
         InterventionResponseBuilder builder = InterventionResponse.builder()
@@ -62,17 +72,26 @@ public class InterventionResponse {
             .createdAt(intervention.getCreatedAt())
             .updatedAt(intervention.getUpdatedAt());
 
-        // Équipement et site (toujours présent)
+        // Équipement, site et client (toujours présents en base)
         if (intervention.getEquipement() != null) {
             builder
                 .equipementId(intervention.getEquipement().getId())
                 .equipementNom(intervention.getEquipement().getNom())
                 .equipementNumeroSerie(intervention.getEquipement().getNumeroSerie());
 
-            if (intervention.getEquipement().getSite() != null) {
+            Site site = intervention.getEquipement().getSite();
+            if (site != null) {
                 builder
-                    .siteNom(intervention.getEquipement().getSite().getNom())
-                    .siteGps(intervention.getEquipement().getSite().getCoordonneesGps());
+                    .siteNom(site.getNom())
+                    .siteAdresse(site.getAdresse())
+                    .siteGps(site.getCoordonneesGps());
+
+                Client client = site.getClient();
+                if (client != null) {
+                    builder
+                        .clientNom(client.getNom())
+                        .clientTelephone(client.getTelephone());
+                }
             }
         }
 

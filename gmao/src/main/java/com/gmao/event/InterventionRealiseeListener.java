@@ -5,13 +5,19 @@ import com.gmao.service.EmailService;
 import com.gmao.service.PdfReportService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 /**
  * Listener asynchrone écoutant les clôtures d'intervention.
  * Évite de bloquer la réponse HTTP pendant la génération du PDF et l'envoi d'email.
+ *
+ * <p>Déclenché seulement APRÈS le commit de la transaction de clôture : si la
+ * clôture échoue et est annulée (pièce introuvable, contrainte de base…),
+ * aucun rapport n'est généré ni envoyé au client. {@code fallbackExecution}
+ * garde le déclenchement si l'événement est un jour publié hors transaction.</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -21,7 +27,7 @@ public class InterventionRealiseeListener {
     private final PdfReportService pdfReportService;
     private final EmailService emailService;
 
-    @EventListener
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     @Async // Permet l'exécution dans un thread séparé (nécessite @EnableAsync sur la classe principale)
     public void handleInterventionRealisee(InterventionRealiseeEvent event) {
         Intervention intervention = event.getIntervention();

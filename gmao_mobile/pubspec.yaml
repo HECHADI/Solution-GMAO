@@ -10,6 +10,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # Textes intégrés de Flutter en français (retour, copier, coller…)
+  flutter_localizations:
+    sdk: flutter
   cupertino_icons: ^1.0.8
 
   # 🟢 Packages nécessaires pour notre application
@@ -17,6 +20,10 @@ dependencies:
   flutter_secure_storage: ^9.0.0
   image_picker: ^1.0.7
   signature: ^5.5.0
+  url_launcher: ^6.3.2
+  # Stockage local (web, Android, iOS). Version fixe : les suivantes sont trop récentes.
+  hive_ce: 2.24.0
+  path_provider: ^2.1.6
 
 dev_dependencies:
   flutter_test:
