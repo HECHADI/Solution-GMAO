@@ -19,10 +19,9 @@ import java.util.stream.Collectors;
  * service et génère systématiquement une ligne {@link MouvementStock} —
  * c'est la garantie que l'historique reste fidèle à la réalité.</p>
  *
- * <p>NOTE D'INTÉGRATION : quand une intervention est clôturée avec des
- * {@code PieceUtilisee}, il faut appeler {@link #consommer} pour chaque
- * pièce utilisée, afin que le stock du technicien soit décrémenté
- * automatiquement. Voir le snippet fourni séparément.</p>
+ * <p>Clôture d'intervention : {@code InterventionServiceImpl.cloturer} crée les
+ * {@code PieceUtilisee} et appelle {@link #consommer} pour chaque pièce, dans
+ * la même transaction (tout est annulé si une étape échoue).</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -141,30 +140,59 @@ public class StockService {
 
     /**
      * Décrémente le stock d'un technicien suite à l'utilisation d'une pièce
-     * lors d'une intervention. À appeler depuis le service qui persiste les
-     * {@code PieceUtilisee} au moment de la clôture.
+     * lors d'une intervention. Appelée par la clôture d'intervention, dans la
+     * même transaction que la création des {@code PieceUtilisee}.
+     *
+     * <p>Ne bloque JAMAIS la clôture (une clôture faite hors ligne doit pouvoir
+     * être synchronisée même si le stock a bougé entre-temps). Si la quantité
+     * consommée dépasse le stock connu (ou si la pièce n'a jamais été dans le
+     * véhicule), l'écart est enregistré explicitement par un mouvement
+     * AJUSTEMENT commenté, lié à l'intervention, visible dans l'historique du
+     * stock par le manager. Le stock finit alors à 0.</p>
+     *
+     * <p>Historique produit (exemple : 3 consommées, 1 en stock) :
+     * AJUSTEMENT 2 « Ajustement de 1 à 3 », puis CONSOMMATION 3 → stock 0.</p>
      */
     @Transactional
     public void consommer(Integer technicienId, Integer pieceId, Integer quantite, Integer interventionId) {
-        Utilisateur technicien = trouverUtilisateur(technicienId);
-        PieceDetachee piece = trouverPiece(pieceId);
-
-        StockVehicule stock = stockVehiculeRepository
-                .findByTechnicienIdAndPieceId(technicienId, pieceId)
-                .orElseThrow(() -> new IllegalStateException(
-                        "Aucun stock de cette pièce chez ce technicien — impossible de consommer"));
-
-        if (stock.getQuantite() < quantite) {
-            log.warn("Consommation de {} x {} demandée mais seulement {} en stock chez le technicien {} — stock négatif évité, mis à 0",
-                    quantite, piece.getReference(), stock.getQuantite(), technicienId);
+        if (quantite == null || quantite <= 0) {
+            throw new IllegalArgumentException("La quantité consommée doit être au moins 1.");
         }
 
-        stock.setQuantite(Math.max(0, stock.getQuantite() - quantite));
-        stockVehiculeRepository.save(stock);
-
+        Utilisateur technicien = trouverUtilisateur(technicienId);
+        PieceDetachee piece = trouverPiece(pieceId);
         Intervention intervention = interventionId != null
                 ? interventionRepository.findById(interventionId).orElse(null)
                 : null;
+
+        // Quantité réellement en base, ligne verrouillée jusqu'à la fin de la transaction
+        int disponible = stockVehiculeRepository.verrouillerQuantite(technicienId, pieceId).orElse(0);
+
+        StockVehicule stock = stockVehiculeRepository
+                .findByTechnicienIdAndPieceId(technicienId, pieceId)
+                .orElseGet(() -> StockVehicule.builder()
+                        .technicien(technicien)
+                        .piece(piece)
+                        .quantite(0)
+                        .build());
+
+        if (disponible < quantite) {
+            int ecart = quantite - disponible;
+            log.warn("Écart de stock : {} x {} consommé(s) sur l'intervention {} mais seulement {} en stock chez le technicien {} — ajustement de {} enregistré",
+                    quantite, piece.getReference(), interventionId, disponible, technicienId, ecart);
+
+            enregistrerMouvement(MouvementStock.builder()
+                    .technicien(technicien)
+                    .piece(piece)
+                    .typeMouvement(TypeMouvementStock.AJUSTEMENT)
+                    .quantite(ecart)
+                    .intervention(intervention)
+                    .commentaire(commentaireEcart(interventionId, quantite, disponible))
+                    .build());
+        }
+
+        stock.setQuantite(Math.max(0, disponible - quantite));
+        stockVehiculeRepository.save(stock);
 
         enregistrerMouvement(MouvementStock.builder()
                 .technicien(technicien)
@@ -173,6 +201,15 @@ public class StockService {
                 .quantite(quantite)
                 .intervention(intervention)
                 .build());
+    }
+
+    /** Commentaire de l'ajustement automatique (colonne limitée à 255 caractères). */
+    private static String commentaireEcart(Integer interventionId, int consomme, int disponible) {
+        String origine = interventionId != null ? "clôture de l'intervention #" + interventionId : "consommation";
+        String texte = "ÉCART À VÉRIFIER (" + origine + ") : " + consomme + " consommé(s) déclaré(s), "
+                + disponible + " en stock. Ajustement de " + disponible + " à " + consomme
+                + " avant consommation, stock ramené à 0.";
+        return texte.length() <= 255 ? texte : texte.substring(0, 255);
     }
 
     // ── Ajustement manuel (correction suite à inventaire physique) ──────

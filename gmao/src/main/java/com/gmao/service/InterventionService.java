@@ -1,7 +1,9 @@
 package com.gmao.service;
 
 import com.gmao.dto.AssignationRequest;
+import com.gmao.dto.ClotureRequest;
 import com.gmao.dto.DatesMajRequest;
+import com.gmao.dto.InterventionDetailResponse;
 import com.gmao.dto.InterventionRequest;
 import com.gmao.dto.InterventionResponse;
 import com.gmao.entity.StatutIntervention;
@@ -21,6 +23,14 @@ public interface InterventionService {
 
     /** Retourne une intervention par son identifiant. */
     InterventionResponse trouverParId(Integer id);
+
+    /**
+     * Fiche complète d'une intervention (données de clôture, pièces utilisées,
+     * historique de l'équipement), pour le technicien assigné ou un manager.
+     *
+     * @param emailUtilisateur Email du compte connecté (issu du token)
+     */
+    InterventionDetailResponse consulterDetail(Integer id, String emailUtilisateur);
 
     /** Retourne les interventions d'un équipement donné. */
     List<InterventionResponse> listerParEquipement(Integer equipementId);
@@ -51,9 +61,22 @@ public interface InterventionService {
     InterventionResponse mettreAJourStatut(Integer interventionId, StatutIntervention statut);
 
     /**
-     * Clôture une intervention avec le compte-rendu, la signature et passe son statut à REALISE.
+     * Démarre une intervention depuis le mobile : A_FAIRE → EN_COURS uniquement,
+     * par le technicien assigné. Ne modifie pas la date de début planifiée.
+     *
+     * @param emailUtilisateur email de l'utilisateur connecté (issu du token)
      */
-    InterventionResponse cloturer(Integer interventionId, com.gmao.dto.ClotureRequest request);
+    InterventionResponse demarrer(Integer interventionId, String emailUtilisateur);
+
+    /**
+     * Clôture une intervention depuis le mobile, en une seule transaction :
+     * compte rendu, signature, checklist, photos, pièces consommées (avec
+     * décrément du stock véhicule), passage à REALISE. Si une étape échoue,
+     * rien n'est enregistré.
+     *
+     * @param emailUtilisateur email de l'utilisateur connecté (issu du token)
+     */
+    InterventionResponse cloturer(Integer interventionId, ClotureRequest request, String emailUtilisateur);
 
     /**
      * Supprime une intervention.

@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Accès au backend GMAO (sans cette ligne, la version release n'a pas de réseau) -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
-        android:label="gmao_mobile"
+        android:label="GMAO Technicien"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

@@ -1,0 +1,22 @@
+GMAO - Base de donnees (dossier gmao-db)
+
+Premiere fois, dans l'ordre :
+ 1. XAMPP : MySQL doit etre ARRETE (Stop). Tu peux garder Apache si tu veux phpMyAdmin.
+ 2. Double-clic 1-init-db.bat       (cree data\)
+ 3. Double-clic 2-start-db.bat      (laisser la fenetre ouverte)
+ 4. Double-clic 3-import-db.bat     (cree les tables + comptes de test)
+
+Chaque jour :
+ - 2-start-db.bat, puis backend (mvn spring-boot:run), puis frontend (npm run dev)
+ - A la fin : 4-stop-db.bat AVANT d'eteindre le PC (evite la corruption).
+
+Connexion : alice@gmao.fr / Password123
+phpMyAdmin (http://localhost/phpmyadmin) fonctionne avec cette base : utilisateur root, sans mot de passe.
+
+Application mobile (cloture avec photos, checklist, pieces) :
+ - Base existante a garder : 5-patch-mobile.bat (ajoute colonnes + table photos, sans rien effacer).
+   Une base recreee avec 3-import-db.bat contient deja ce patch.
+ - Optionnel : 6-donnees-test-mobile.bat (interventions datees d'aujourd'hui pour bob et clara,
+   stock dans les deux vehicules). A relancer le jour ou tu testes.
+ - my.ini fixe max_allowed_packet=64M : redemarre la base (4-stop-db.bat puis 2-start-db.bat)
+   pour que ce reglage soit pris en compte.

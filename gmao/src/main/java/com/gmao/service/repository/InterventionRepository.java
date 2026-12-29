@@ -2,7 +2,9 @@ package com.gmao.service.repository;
 
 import com.gmao.entity.Intervention;
 import com.gmao.entity.StatutIntervention;
+import com.gmao.dto.InterventionDetailResponse;
 import com.gmao.entity.TypeIntervention;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -54,6 +56,20 @@ public interface InterventionRepository extends JpaRepository<Intervention, Inte
         """)
     Optional<Intervention> findByIdWithDetails(@Param("id") Integer id);
 
+    /**
+     * Verrouille la ligne de l'intervention jusqu'à la fin de la transaction
+     * (SELECT ... FOR UPDATE) et renvoie son statut tel qu'il est réellement
+     * en base à cet instant.
+     *
+     * <p>Doit être la PREMIÈRE requête de la transaction : une seconde clôture
+     * (double appui, renvoi hors ligne) attend alors la fin de la première et
+     * lit le statut REALISE au lieu de clôturer deux fois. Requête native car
+     * MariaDB ne connaît pas la syntaxe « FOR UPDATE OF » que Hibernate peut
+     * générer avec le dialecte MySQL 8.</p>
+     */
+    @Query(value = "SELECT statut FROM intervention WHERE id = :id FOR UPDATE", nativeQuery = true)
+    Optional<String> verrouillerEtLireStatut(@Param("id") Integer id);
+
     // ── 🟢 AJOUT : Recherche détaillée des interventions d'un Technicien ──────
     /**
      * Récupère toutes les interventions d'un technicien spécifique avec toutes
@@ -69,6 +85,28 @@ public interface InterventionRepository extends JpaRepository<Intervention, Inte
         ORDER BY i.dateDebut DESC
         """)
     List<Intervention> findByTechnicienIdWithDetails(@Param("technicienId") Integer technicienId);
+
+    // ── Historique d'un équipement (fiche mobile) ─────────────────────────────
+    /**
+     * Interventions réalisées sur un équipement, la plus récente en premier,
+     * sans celle qui est consultée. Ne lit que les colonnes affichées : charger
+     * les entités ramènerait aussi toutes les signatures (LONGTEXT).
+     */
+    @Query("""
+        SELECT new com.gmao.dto.InterventionDetailResponse$LigneHistorique(
+            i.id, i.titre, i.type, COALESCE(i.dateFin, i.dateDebut), t.nom, i.compteRendu)
+        FROM Intervention i
+        LEFT JOIN i.technicien t
+        WHERE i.equipement.id = :equipementId
+          AND i.id <> :ignoreId
+          AND i.statut = com.gmao.entity.StatutIntervention.REALISE
+        ORDER BY COALESCE(i.dateFin, i.dateDebut) DESC, i.id DESC
+        """)
+    List<InterventionDetailResponse.LigneHistorique> findHistoriqueEquipement(
+        @Param("equipementId") Integer equipementId,
+        @Param("ignoreId") Integer ignoreId,
+        Pageable limite
+    );
 
     // ── Recherches de trajets ─────────────────────────────────────────────────
     /**

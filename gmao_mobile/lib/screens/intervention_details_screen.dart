@@ -1,433 +1,356 @@
-import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
-import 'package:signature/signature.dart';
+
 import '../models/intervention.dart';
-import '../models/cloture_data.dart';
-import '../services/api_service.dart';
+import '../models/intervention_detail.dart';
+import '../models/saisie_cloture.dart';
+import '../services/api_exception.dart';
+import '../services/envoi_clotures.dart';
+import '../services/services.dart';
+import '../theme/theme_gmao.dart';
+import '../utils/format_date.dart';
+import '../widgets/cloture_en_attente.dart';
+import '../widgets/cloture_enregistree.dart';
+import '../widgets/formulaire_cloture.dart';
+import '../widgets/historique_equipement.dart';
+import '../widgets/message.dart';
+import '../widgets/pastille.dart';
+import '../widgets/saisie_refusee.dart';
+import '../widgets/section_fiche.dart';
 
+/// Fiche d'une intervention : informations, historique de l'équipement, puis
+/// le formulaire de clôture, la clôture en attente d'envoi ou, si elle est
+/// réalisée, ce qui a été enregistré.
+///
+/// S'affiche tout de suite avec les données de la liste ; la fiche complète
+/// arrive ensuite. Si elle ne charge pas (pas de réseau), le formulaire reste
+/// utilisable.
 class InterventionDetailsScreen extends StatefulWidget {
-  final Intervention intervention;
-
   const InterventionDetailsScreen({super.key, required this.intervention});
 
+  final Intervention intervention;
+
   @override
-  State<InterventionDetailsScreen> createState() =>
-      _InterventionDetailsScreenState();
+  State<InterventionDetailsScreen> createState() => _InterventionDetailsScreenState();
 }
 
 class _InterventionDetailsScreenState extends State<InterventionDetailsScreen> {
-  final ApiService _apiService = ApiService();
-  bool _isSubmitting = false;
+  final ScrollController _defilement = ScrollController();
 
-  // 1. Checklist
-  final List<Map<String, dynamic>> _checklist = [
-    {'task': 'Mise en sécurité (EPI, Consignation)', 'done': false},
-    {'task': 'Diagnostic visuel de l\'équipement', 'done': false},
-    {'task': 'Intervention technique selon consigne', 'done': false},
-    {'task': 'Nettoyage de la zone de travail', 'done': false},
-  ];
+  AppServices? _servicesOuNull;
+  AppServices get _services => _servicesOuNull!;
 
-  // 2. Compte Rendu Textuel
-  final TextEditingController _reportController = TextEditingController();
+  /// null pendant sa lecture sur le téléphone.
+  SaisieCloture? _saisie;
 
-  // 3. Photo
-  final ImagePicker _picker = ImagePicker();
-  XFile? _photo;
+  late Intervention _intervention = widget.intervention;
+  InterventionDetail? _detail;
+  String? _erreurDetail;
 
-  // 4. Signature
-  final SignatureController _signatureController = SignatureController(
-    penStrokeWidth: 3,
-    penColor: Colors.black,
-    exportBackgroundColor: Colors.grey[200]!,
-  );
+  /// Numéro du dernier chargement : une réponse plus ancienne est ignorée.
+  int _numeroChargement = 0;
+
+  bool _demarrageEnCours = false;
+
+  /// Vrai pendant l'envoi lancé depuis cette fiche.
+  bool _validationEnCours = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_servicesOuNull != null) return;
+    _servicesOuNull = ServicesScope.of(context);
+    _services.saisies.addListener(_surSaisies);
+    _services.envois.addListener(_surSaisies);
+    _ouvrirSaisie();
+    _chargerDetail();
+  }
+
+  Future<void> _ouvrirSaisie() async {
+    final saisie = await _services.saisies.ouvrir(_intervention);
+    if (!mounted) return;
+    setState(() => _saisie = saisie);
+    _classerSaisieDepassee();
+  }
 
   @override
   void dispose() {
-    _reportController.dispose();
-    _signatureController.dispose();
+    _services.saisies.removeListener(_surSaisies);
+    _services.envois.removeListener(_surSaisies);
+    _defilement.dispose();
     super.dispose();
   }
 
-  Future<void> _takePhoto() async {
-    // Permet de prendre une photo via la caméra
-    final XFile? image = await _picker.pickImage(source: ImageSource.camera);
-    if (image != null) {
-      setState(() {
-        _photo = image;
-      });
-    }
+  void _afficherMessage(String texte, {bool erreur = false}) {
+    if (mounted) afficherMessage(context, texte, erreur: erreur);
   }
 
-  Future<void> _submitCloture() async {
-    if (_signatureController.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Veuillez faire signer le client pour clôturer.'),
-          backgroundColor: Colors.redAccent,
-        ),
-      );
-      return;
-    }
-
-    setState(() => _isSubmitting = true);
-
-    try {
-      // Export de la signature en image PNG (Bytes)
-      final signatureBytes = await _signatureController.toPngBytes();
-
-      final data = ClotureData(
-        checklist: _checklist.map((item) => item['done'] as bool).toList(),
-        compteRendu: _reportController.text,
-        photoPath: _photo?.path,
-        signatureBytes: signatureBytes,
-      );
-
-      // Appel API
-      await _apiService.cloturerIntervention(widget.intervention.id, data);
-
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Intervention clôturée avec succès !'),
-          backgroundColor: Colors.green,
-        ),
-      );
-      Navigator.pop(context); // Retour au Dashboard
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Erreur lors de la clôture.'),
-          backgroundColor: Colors.red,
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _isSubmitting = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.grey[100],
-      appBar: AppBar(
-        title: const Text(
-          "Détails de l'intervention",
-          style: TextStyle(fontSize: 18),
-        ),
-        backgroundColor: Colors.indigo,
-        foregroundColor: Colors.white,
-      ),
-      body: _isSubmitting
-          ? const Center(child: CircularProgressIndicator(color: Colors.indigo))
-          : SingleChildScrollView(
-              padding: const EdgeInsets.all(16.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _buildHeaderInfo(),
-                  const SizedBox(height: 20),
-                  _buildSafetyAndHistory(),
-                  const SizedBox(height: 20),
-                  _buildChecklist(),
-                  const SizedBox(height: 20),
-                  _buildReportField(),
-                  const SizedBox(height: 20),
-                  _buildPhotoSection(),
-                  const SizedBox(height: 20),
-                  _buildSignatureSection(),
-                  const SizedBox(height: 32),
-
-                  // Bouton de clôture
-                  SizedBox(
-                    width: double.infinity,
-                    height: 54,
-                    child: ElevatedButton.icon(
-                      onPressed: _submitCloture,
-                      icon: const Icon(Icons.check_circle),
-                      label: const Text(
-                        'Clôturer l\'intervention',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.green,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 32),
-                ],
-              ),
-            ),
+  /// Intervention clôturée ailleurs alors qu'un brouillon existe ici : il ne
+  /// peut plus être envoyé, mais on ne l'efface pas sans prévenir.
+  void _classerSaisieDepassee() {
+    final saisie = _saisie;
+    if (saisie == null || saisie.etat != EtatSaisie.brouillon) return;
+    if (!_intervention.estRealisee || saisie.estVide || saisie.supprimee) return;
+    _services.saisies.passer(
+      saisie,
+      EtatSaisie.refusee,
+      message: 'Cette intervention était déjà clôturée avec un autre contenu.',
     );
   }
 
-  Widget _buildHeaderInfo() {
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: Colors.grey.shade300),
+  // ---------------------------------------------------------------------------
+  // Chargement et démarrage
+  // ---------------------------------------------------------------------------
+
+  Future<void> _chargerDetail() async {
+    final numero = ++_numeroChargement;
+    try {
+      final detail = await _services.interventions.detail(_intervention.id);
+      if (mounted && numero == _numeroChargement) _appliquerDetail(detail);
+    } on SessionExpireeException {
+      // Retour automatique à l'écran de connexion.
+    } catch (e) {
+      if (mounted && numero == _numeroChargement) {
+        setState(() => _erreurDetail = messageErreur(e));
+      }
+    }
+  }
+
+  void _appliquerDetail(InterventionDetail detail) {
+    _numeroChargement++; // un chargement encore en cours serait plus ancien
+    setState(() {
+      _detail = detail;
+      _intervention = detail.intervention;
+      _erreurDetail = null;
+    });
+    _classerSaisieDepassee();
+  }
+
+  void _reessayerDetail() {
+    setState(() => _erreurDetail = null);
+    _chargerDetail();
+  }
+
+  Future<void> _demarrer() async {
+    if (_demarrageEnCours) return;
+    setState(() => _demarrageEnCours = true);
+    try {
+      final misAJour = await _services.interventions.demarrer(_intervention.id);
+      if (!mounted) return;
+      setState(() => _intervention = misAJour);
+      _afficherMessage('Intervention démarrée.');
+      _chargerDetail();
+    } on SessionExpireeException {
+      // Retour automatique à l'écran de connexion.
+    } catch (e) {
+      _afficherMessage(messageErreur(e), erreur: true);
+      if (mounted) _chargerDetail(); // déjà démarrée ou clôturée ailleurs ?
+    } finally {
+      if (mounted) setState(() => _demarrageEnCours = false);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Clôture
+  // ---------------------------------------------------------------------------
+
+  /// Une clôture peut partir (ou être refusée) en arrière-plan pendant que sa
+  /// fiche est ouverte.
+  void _surSaisies() {
+    if (!mounted) return;
+    setState(() {});
+    if (_saisie?.supprimee == true && !_validationEnCours && !_intervention.estRealisee) {
+      _chargerDetail();
+    }
+  }
+
+  Future<void> _valider(Uint8List signaturePng) async {
+    final saisie = _saisie!;
+    _validationEnCours = true;
+    if (_defilement.hasClients) _defilement.jumpTo(0);
+    final ResultatEnvoi resultat;
+    try {
+      resultat = await _services.envois.validerEtEnvoyer(saisie, signaturePng);
+    } finally {
+      _validationEnCours = false;
+    }
+    // Le technicien a pu revenir à la liste sans attendre.
+    if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
+    switch (resultat) {
+      case ResultatEnvoi.envoyee:
+        Navigator.pop(context); // la liste annonce le succès et se recharge
+      case ResultatEnvoi.enAttente:
+        // Pas gardée sur le téléphone : on reste, l'avertissement est affiché.
+        if (!saisie.surTelephone) return;
+        afficherMessage(
+          context,
+          'Clôture enregistrée sur ton téléphone. Elle partira dès que le '
+          'serveur répondra.',
+          attention: true,
+        );
+        Navigator.pop(context);
+      case ResultatEnvoi.refusee:
+        _afficherMessage(saisie.message ?? 'Clôture refusée.', erreur: true);
+        _chargerDetail();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Affichage
+  // ---------------------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    final enAttente = _saisie?.etat == EtatSaisie.enAttente;
+    return Scaffold(
+      appBar: AppBar(title: const Text("Détails de l'intervention")),
+      body: SingleChildScrollView(
+        controller: _defilement,
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildInformations(),
+            const SizedBox(height: 16),
+            if (_intervention.statut == InterventionStatus.aFaire && !enAttente) ...[
+              _buildBoutonDemarrer(),
+              const SizedBox(height: 16),
+            ],
+            HistoriqueEquipement(
+              lignes: _detail?.historique,
+              erreur: _erreurDetail,
+              onReessayer: _reessayerDetail,
+            ),
+            const SizedBox(height: 20),
+            ..._buildCloture(),
+          ],
+        ),
       ),
+    );
+  }
+
+  List<Widget> _buildCloture() {
+    final saisie = _saisie;
+    final refusee = saisie != null && saisie.etat == EtatSaisie.refusee && !saisie.supprimee;
+
+    if (_intervention.estRealisee) {
+      return [
+        if (refusee) ...[_buildRefus(saisie, corrigible: false), const SizedBox(height: 20)],
+        ClotureEnregistree(
+          dateFin: _intervention.dateFin,
+          detail: _detail,
+          erreur: _erreurDetail,
+          onReessayer: _reessayerDetail,
+        ),
+      ];
+    }
+    // Saisie en cours de lecture, ou clôture envoyée et fiche pas encore à jour.
+    if (saisie == null || saisie.supprimee) {
+      return [EtatSection(erreur: _erreurDetail, onReessayer: _reessayerDetail)];
+    }
+    if (saisie.etat == EtatSaisie.enAttente) {
+      return [
+        ClotureEnAttente(
+          saisie: saisie,
+          envoiEnCours: _services.envois.envoiEnCours(saisie.interventionId),
+          onEnvoyer: _services.envois.envoyerTout,
+        ),
+      ];
+    }
+    return [
+      if (refusee) ...[_buildRefus(saisie, corrigible: true), const SizedBox(height: 20)],
+      FormulaireCloture(
+        saisie: saisie,
+        onModification: () => _services.saisies.modifiee(saisie),
+        onValider: _valider,
+      ),
+    ];
+  }
+
+  Widget _buildRefus(SaisieCloture saisie, {required bool corrigible}) => SaisieRefusee(
+        saisie: saisie,
+        corrigible: corrigible,
+        onSupprimer: () => _services.saisies.supprimer(saisie),
+      );
+
+  Widget _buildInformations() {
+    final i = _intervention;
+    return CarteFiche(
       child: Padding(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              widget.intervention.titre,
+              i.titre,
               style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
             ),
-            const Divider(height: 20),
-            Row(
-              children: [
-                const Icon(Icons.business, size: 18, color: Colors.indigo),
-                const SizedBox(width: 8),
-                Text(
-                  widget.intervention.clientNom,
-                  style: const TextStyle(fontSize: 16),
-                ),
-              ],
-            ),
             const SizedBox(height: 8),
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
               children: [
-                const Icon(
-                  Icons.location_on,
-                  size: 18,
-                  color: Colors.redAccent,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  widget.intervention.siteNom,
-                  style: const TextStyle(fontSize: 16),
-                ),
+                Pastille.statut(i.statut),
+                Pastille.type(i.type),
               ],
             ),
+            const Divider(height: 20),
+            if (i.dateDebut != null)
+              LigneInfo(
+                icone: Icons.schedule,
+                texte: 'Le ${formaterJourHeure(i.dateDebut!)}',
+                detail: i.dureeEstimee != null ? 'Durée estimée : ${i.dureeEstimee} min' : null,
+              ),
+            LigneInfo(
+              icone: Icons.business,
+              texte: i.clientNom,
+              detail: i.clientTelephone,
+            ),
+            LigneInfo(
+              icone: Icons.location_on,
+              texte: i.siteNom,
+              detail: i.siteAdresse,
+            ),
+            if (i.equipementNom != null)
+              LigneInfo(
+                icone: Icons.precision_manufacturing,
+                texte: i.equipementNom!,
+                detail: i.equipementNumeroSerie != null
+                    ? 'N° de série : ${i.equipementNumeroSerie}'
+                    : null,
+              ),
+            if (i.description != null) ...[
+              const Divider(height: 24),
+              Text(i.description!, style: const TextStyle(fontSize: 15)),
+            ],
           ],
         ),
       ),
     );
   }
 
-  Widget _buildSafetyAndHistory() {
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: Colors.grey.shade300),
+  Widget _buildBoutonDemarrer() {
+    return SizedBox(
+      width: double.infinity,
+      child: ElevatedButton.icon(
+        onPressed: _demarrageEnCours ? null : _demarrer,
+        icon: _demarrageEnCours
+            ? const SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.5,
+                  semanticsLabel: 'Démarrage en cours',
+                ),
+              )
+            : const Icon(Icons.play_arrow),
+        label: const Text("Démarrer l'intervention"),
+        style: ElevatedButton.styleFrom(
+          minimumSize: const Size.fromHeight(56),
+          backgroundColor: CouleursGmao.boutonDemarrer,
+        ),
       ),
-      child: ExpansionTile(
-        leading: const Icon(Icons.warning_amber_rounded, color: Colors.orange),
-        title: const Text(
-          "Consignes & Historique",
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: const [
-                Text(
-                  "⚠️ Consignes de sécurité :",
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Colors.red,
-                  ),
-                ),
-                SizedBox(height: 4),
-                Text(
-                  "- Port des EPI obligatoire (Gants, Lunettes)\n- Consignation électrique requise avant intervention.",
-                ),
-                Divider(height: 24),
-                Text(
-                  "📜 Historique de l'équipement :",
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Colors.indigo,
-                  ),
-                ),
-                SizedBox(height: 4),
-                Text(
-                  "- 12/05/2026 : Remplacement filtre\n- 04/01/2026 : Maintenance annuelle (RAS)",
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildChecklist() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          "Tâches à accomplir",
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            color: Colors.indigo,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Card(
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: Colors.grey.shade300),
-          ),
-          child: Column(
-            children: _checklist.asMap().entries.map((entry) {
-              int idx = entry.key;
-              Map<String, dynamic> item = entry.value;
-              return CheckboxListTile(
-                title: Text(
-                  item['task'],
-                  style: TextStyle(
-                    decoration: item['done']
-                        ? TextDecoration.lineThrough
-                        : null,
-                  ),
-                ),
-                value: item['done'],
-                activeColor: Colors.green,
-                onChanged: (bool? val) {
-                  setState(() => _checklist[idx]['done'] = val!);
-                },
-              );
-            }).toList(),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildReportField() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          "Compte Rendu",
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            color: Colors.indigo,
-          ),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _reportController,
-          maxLines: 4,
-          decoration: InputDecoration(
-            hintText: "Décrivez l'intervention, les pièces changées...",
-            filled: true,
-            fillColor: Colors.white,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: Colors.grey.shade300),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: Colors.grey.shade300),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildPhotoSection() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          "Preuve visuelle (Photo)",
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.bold,
-            color: Colors.indigo,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            ElevatedButton.icon(
-              onPressed: _takePhoto,
-              icon: const Icon(Icons.camera_alt),
-              label: const Text("Prendre une photo"),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.white,
-                foregroundColor: Colors.indigo,
-              ),
-            ),
-            const SizedBox(width: 16),
-            if (_photo != null)
-              const Row(
-                children: [
-                  Icon(Icons.check_circle, color: Colors.green),
-                  SizedBox(width: 4),
-                  Text(
-                    "Photo ajoutée",
-                    style: TextStyle(
-                      color: Colors.green,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _buildSignatureSection() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Text(
-              "Signature du client",
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: Colors.indigo,
-              ),
-            ),
-            TextButton(
-              onPressed: () => _signatureController.clear(),
-              child: const Text("Effacer", style: TextStyle(color: Colors.red)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: Container(
-            decoration: BoxDecoration(
-              border: Border.all(color: Colors.grey.shade300),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Signature(
-              controller: _signatureController,
-              height: 150,
-              backgroundColor: Colors.grey.shade200,
-            ),
-          ),
-        ),
-      ],
     );
   }
 }

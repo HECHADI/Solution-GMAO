@@ -1,164 +1,245 @@
 import 'package:flutter/material.dart';
+
 import '../models/intervention.dart';
+import '../models/saisie_cloture.dart';
+import '../theme/theme_gmao.dart';
+import 'pastille.dart';
 
+/// Carte d'une intervention dans la liste : heure, statut, type, client, site,
+/// adresse, équipement, et les boutons « Itinéraire » et « Démarrer ».
 class InterventionCard extends StatelessWidget {
-  final Intervention intervention;
-  final VoidCallback onTap;
-
   const InterventionCard({
     super.key,
     required this.intervention,
+    required this.maintenant,
     required this.onTap,
+    this.onDemarrer,
+    this.demarrageEnCours = false,
+    this.onItineraire,
+    this.etatSaisie = EtatSaisie.brouillon,
   });
 
-  String _formatTime(DateTime? date) {
-    if (date == null) return '--:--';
-    return '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+  final Intervention intervention;
+
+  /// Sert à n'afficher la date que si l'intervention n'est pas prévue aujourd'hui.
+  final DateTime maintenant;
+
+  final VoidCallback onTap;
+
+  /// Null : pas de bouton « Démarrer ».
+  final VoidCallback? onDemarrer;
+  final bool demarrageEnCours;
+
+  /// Null : pas de bouton « Itinéraire ».
+  final VoidCallback? onItineraire;
+
+  /// État de la clôture faite sur ce téléphone.
+  final EtatSaisie etatSaisie;
+
+  static const List<String> _jours = ['lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.', 'dim.'];
+
+  static String _deuxChiffres(int n) => n.toString().padLeft(2, '0');
+
+  /// « 14:00 » aujourd'hui, « mer. 23/12 à 09:00 » un autre jour, avec
+  /// l'année si elle est différente.
+  static String formaterDate(DateTime? date, DateTime maintenant) {
+    if (date == null) return 'Date à définir';
+    final heure = '${_deuxChiffres(date.hour)}:${_deuxChiffres(date.minute)}';
+    if (date.year == maintenant.year &&
+        date.month == maintenant.month &&
+        date.day == maintenant.day) {
+      return heure;
+    }
+    final annee = date.year == maintenant.year ? '' : '/${date.year}';
+    return '${_jours[date.weekday - 1]} ${_deuxChiffres(date.day)}/'
+        '${_deuxChiffres(date.month)}$annee à $heure';
   }
 
-  Color _getStatusColor() {
-    switch (intervention.statut) {
-      case InterventionStatus.aFaire:
-        return Colors.blue;
-      case InterventionStatus.enCours:
-        return Colors.orange;
-      case InterventionStatus.realise:
-        return Colors.green;
-    }
-  }
-
-  String _getStatusText() {
-    switch (intervention.statut) {
-      case InterventionStatus.aFaire:
-        return 'À FAIRE';
-      case InterventionStatus.enCours:
-        return 'EN COURS';
-      case InterventionStatus.realise:
-        return 'RÉALISÉ';
-    }
+  bool get _enRetard {
+    final debut = intervention.dateDebut;
+    return !intervention.estRealisee &&
+        debut != null &&
+        debut.isBefore(DateTime(maintenant.year, maintenant.month, maintenant.day));
   }
 
   @override
   Widget build(BuildContext context) {
+    final i = intervention;
+    final couleurDate = _enRetard ? context.couleurs.danger : context.schema.onSurface;
+    final adresse = i.siteAdresse;
+    final equipement = i.equipementNom;
+
     return Card(
-      elevation: 2,
       margin: const EdgeInsets.only(bottom: 16),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
         child: Padding(
-          padding: const EdgeInsets.all(16.0),
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Ligne 1 : Heure et Statut
+              // Date et durée
               Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.access_time,
-                        size: 18,
-                        color: Colors.grey,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        _formatTime(intervention.dateDebut),
-                        style: const TextStyle(
+                  Icon(Icons.access_time, size: 18, color: couleurDate),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text.rich(
+                      TextSpan(
+                        text: formaterDate(i.dateDebut, maintenant),
+                        style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
+                          color: couleurDate,
                         ),
+                        children: [
+                          if (i.dureeEstimee != null)
+                            TextSpan(
+                              text: '  (${i.dureeEstimee} min)',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.normal,
+                                color: context.schema.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
                       ),
-                      if (intervention.dureeEstimee != null)
-                        Text(
-                          ' (${intervention.dureeEstimee} min)',
-                          style: const TextStyle(
-                            color: Colors.grey,
-                            fontSize: 14,
-                          ),
-                        ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  Pastille.statut(i.statut),
+                  Pastille.type(i.type),
+                  ?Pastille.saisie(etatSaisie),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                i.titre,
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              _Ligne(icone: Icons.business, texte: i.clientNom),
+              _Ligne(
+                icone: Icons.location_on,
+                texte: i.siteNom,
+                detail: adresse,
+              ),
+              if (equipement != null)
+                _Ligne(icone: Icons.precision_manufacturing, texte: equipement),
+              if (onItineraire != null || onDemarrer != null) ...[
+                const SizedBox(height: 14),
+                // Retient les appuis sur la rangée de boutons : un second appui
+                // sur « Démarrer » pendant l'envoi ne doit pas ouvrir la fiche.
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  excludeFromSemantics: true,
+                  onTap: () {},
+                  child: Row(
+                    children: [
+                      if (onItineraire != null) Expanded(child: _boutonItineraire()),
+                      if (onItineraire != null && onDemarrer != null) const SizedBox(width: 12),
+                      if (onDemarrer != null) Expanded(child: _boutonDemarrer()),
                     ],
                   ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _getStatusColor().withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: _getStatusColor().withValues(alpha: 0.5),
-                      ),
-                    ),
-                    child: Text(
-                      _getStatusText(),
-                      style: TextStyle(
-                        color: _getStatusColor(),
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-
-              // Ligne 2 : Titre de l'intervention
-              Text(
-                intervention.titre,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w600,
                 ),
-              ),
-              const SizedBox(height: 12),
-
-              // Ligne 3 : Client et Site
-              Row(
-                children: [
-                  const Icon(Icons.business, size: 16, color: Colors.indigo),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      intervention.clientNom,
-                      style: const TextStyle(
-                        fontSize: 14,
-                        color: Colors.black87,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  const Icon(
-                    Icons.location_on,
-                    size: 16,
-                    color: Colors.redAccent,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      intervention.siteNom,
-                      style: const TextStyle(
-                        fontSize: 14,
-                        color: Colors.black54,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-              ),
+              ],
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _boutonItineraire() {
+    return OutlinedButton.icon(
+      onPressed: onItineraire,
+      icon: const Icon(Icons.directions),
+      label: const _TexteBouton('Itinéraire'),
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size.fromHeight(52),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+      ),
+    );
+  }
+
+  Widget _boutonDemarrer() {
+    return ElevatedButton.icon(
+      onPressed: demarrageEnCours ? null : onDemarrer,
+      icon: demarrageEnCours
+          ? const SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                semanticsLabel: 'Démarrage en cours',
+              ),
+            )
+          : const Icon(Icons.play_arrow),
+      label: const _TexteBouton('Démarrer'),
+      style: ElevatedButton.styleFrom(
+        minimumSize: const Size.fromHeight(52),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        backgroundColor: CouleursGmao.boutonDemarrer,
+      ),
+    );
+  }
+}
+
+/// Texte de bouton qui rétrécit au lieu de déborder (petit écran, gros caractères).
+class _TexteBouton extends StatelessWidget {
+  const _TexteBouton(this.texte);
+
+  final String texte;
+
+  @override
+  Widget build(BuildContext context) {
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(texte),
+    );
+  }
+}
+
+class _Ligne extends StatelessWidget {
+  const _Ligne({
+    required this.icone,
+    required this.texte,
+    this.detail,
+  });
+
+  final IconData icone;
+  final String texte;
+  final String? detail;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(icone, size: 18, color: context.schema.primary),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(texte, style: const TextStyle(fontSize: 15)),
+                if (detail != null)
+                  Text(detail!, style: TextStyle(fontSize: 14, color: context.schema.onSurfaceVariant)),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
